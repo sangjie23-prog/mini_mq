@@ -10,6 +10,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Service
 public class MessageService {
 
@@ -17,6 +20,7 @@ public class MessageService {
 
     private static final String READY_QUEUE_KEY = "mq:queue:ready";
     private static final String DELAYED_QUEUE_KEY = "mq:queue:delayed";
+    private static final String DEAD_QUEUE_KEY = "mq:queue:dead";
     private static final String MSG_DETAIL_KEY_PREFIX = "mq:msg:";
 
     private final RedisTemplate<String, Object> redisTemplate;
@@ -84,6 +88,43 @@ public class MessageService {
             return objectMapper.readValue(objectMapper.writeValueAsString(data), Message.class);
         } catch (JsonProcessingException e) {
             log.error("消息反序列化失败: {}", e.getMessage(), e);
+            return null;
+        }
+    }
+
+    public List<Message> getDeadMessages() {
+        Long size = redisTemplate.opsForList().size(DEAD_QUEUE_KEY);
+        if (size == null || size == 0) {
+            return new ArrayList<>();
+        }
+
+        List<Object> messageJsons = redisTemplate.opsForList().range(DEAD_QUEUE_KEY, 0, size - 1);
+        List<Message> deadMessages = new ArrayList<>();
+
+        if (messageJsons != null) {
+            for (Object messageJson : messageJsons) {
+                try {
+                    Message message = parseMessage(messageJson);
+                    if (message != null) {
+                        deadMessages.add(message);
+                    }
+                } catch (Exception e) {
+                    log.error("解析死信消息失败: {}", e.getMessage(), e);
+                }
+            }
+        }
+
+        return deadMessages;
+    }
+
+    private Message parseMessage(Object messageJson) {
+        try {
+            if (messageJson instanceof String) {
+                return objectMapper.readValue((String) messageJson, Message.class);
+            }
+            return objectMapper.readValue(objectMapper.writeValueAsString(messageJson), Message.class);
+        } catch (JsonProcessingException e) {
+            log.error("解析消息失败: {}", e.getMessage(), e);
             return null;
         }
     }

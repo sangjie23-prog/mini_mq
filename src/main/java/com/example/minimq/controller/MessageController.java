@@ -5,6 +5,7 @@ import com.example.minimq.service.MessageService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -60,5 +61,14 @@ public class MessageController {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(message);
+    }
+
+    @GetMapping("/dead")
+    public ResponseEntity<Map<String, Object>> getDeadMessages() {
+        List<Message> deadMessages = messageService.getDeadMessages();
+        return ResponseEntity.ok(Map.of(
+                "count", deadMessages.size(),
+                "messages", deadMessages
+        ));
     }
 }

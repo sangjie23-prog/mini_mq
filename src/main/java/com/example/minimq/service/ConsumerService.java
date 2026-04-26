@@ -18,6 +18,7 @@ public class ConsumerService {
     private static final Logger log = LoggerFactory.getLogger(ConsumerService.class);
 
     private static final String READY_QUEUE_KEY = "mq:queue:ready";
+    private static final String DEAD_QUEUE_KEY = "mq:queue:dead";
     private static final String MSG_DETAIL_KEY_PREFIX = "mq:msg:";
 
     private final RedisTemplate<String, Object> redisTemplate;
@@ -112,6 +113,12 @@ public class ConsumerService {
             // 超过最大重试次数，进入死信队列
             log.warn("消息进入死信队列: messageId={}, retryCount={}", message.getMessageId(), message.getRetryCount());
             updateMessageStatus(message, MessageStatus.DEAD);
+            try {
+                String messageJson = objectMapper.writeValueAsString(message);
+                redisTemplate.opsForList().rightPush(DEAD_QUEUE_KEY, messageJson);
+            } catch (Exception e) {
+                log.error("死信入队失败: {}", e.getMessage(), e);
+            }
         }
     }
 
