@@ -1,24 +1,24 @@
 package com.example.minimq.constant;
 
 /**
- * Redis key 先集中管理，避免后续发送、消费、重试代码里散落硬编码。
+ * Redis key 常量。
+ * 多 Topic 阶段只保留前缀和全局集合常量，具体队列 key 交给 QueueKeyBuilder 生成。
  */
 public final class RedisKeyConstants {
 
     private RedisKeyConstants() {
     }
 
-    public static final String READY_QUEUE_KEY = "mini-mq:queue:ready";
-
-    public static final String DELAY_QUEUE_KEY = "mini-mq:queue:delay";
-
-    public static final String DEAD_QUEUE_KEY = "mini-mq:queue:dead";
+    public static final String TOPIC_SET_KEY = "mini-mq:topics";
 
     public static final String MESSAGE_KEY_PREFIX = "mini-mq:message:";
 
-    /**
-     * 拼出单条消息详情的 Redis key。
-     */
+    public static final String READY_QUEUE_PREFIX = "mini-mq:topic:%s:queue:ready";
+
+    public static final String DELAY_QUEUE_PREFIX = "mini-mq:topic:%s:queue:delay";
+
+    public static final String DEAD_QUEUE_PREFIX = "mini-mq:topic:%s:queue:dead";
+
     public static String buildMessageKey(String messageId) {
         return MESSAGE_KEY_PREFIX + messageId;
     }

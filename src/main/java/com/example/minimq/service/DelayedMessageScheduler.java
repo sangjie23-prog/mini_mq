@@ -17,19 +17,21 @@ public class DelayedMessageScheduler {
     }
 
     /**
-     * 定时扫描到期延迟消息，并转移到待消费队列。
+     * 定时扫描所有 Topic 下到期的延迟消息，并转移到各自的待消费队列。
      */
     @Scheduled(fixedDelay = 1000)
     public void scanDueMessages() {
         long now = Instant.now().toEpochMilli();
-        Set<String> dueMessageIds = messageService.findDueDelayMessageIds(now, MOVE_BATCH_SIZE);
 
-        if (dueMessageIds == null || dueMessageIds.isEmpty()) {
-            return;
-        }
+        for (String topic : messageService.getTopics()) {
+            Set<String> dueMessageIds = messageService.findDueDelayMessageIds(topic, now, MOVE_BATCH_SIZE);
+            if (dueMessageIds == null || dueMessageIds.isEmpty()) {
+                continue;
+            }
 
-        for (String messageId : dueMessageIds) {
-            messageService.moveDelayMessageToReady(messageId);
+            for (String messageId : dueMessageIds) {
+                messageService.moveDelayMessageToReady(topic, messageId);
+            }
         }
     }
 }

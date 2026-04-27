@@ -6,10 +6,12 @@ import com.example.minimq.dto.SendDelayMessageRequest;
 import com.example.minimq.dto.SendMessageRequest;
 import com.example.minimq.model.MessageEntity;
 import com.example.minimq.model.MessageStatus;
+import com.example.minimq.support.QueueKeyBuilder;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -22,6 +24,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class MessageService {
 
+    private static final String DEFAULT_TOPIC = "default";
+
     private final RedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
 
@@ -32,45 +36,51 @@ public class MessageService {
 
     /**
      * 发送普通消息。
-     * 核心动作只有两步：先保存消息明细，再把 messageId 推入待消费队列。
+     * Topic 会参与 Redis 队列路由，实现业务隔离。
      */
     public MessageResponse sendMessage(SendMessageRequest request) {
+        String topic = normalizeTopic(request.getTopic());
         String messageId = UUID.randomUUID().toString();
         long now = Instant.now().toEpochMilli();
 
         MessageEntity messageEntity = MessageEntity.newReadyMessage(
                 messageId,
+                topic,
                 request.getPayload(),
                 request.getMaxRetryCount(),
                 now
         );
 
+        registerTopic(topic);
         saveMessage(messageEntity);
-        pushReadyMessage(messageId);
+        pushReadyMessage(topic, messageId);
 
         return toMessageResponse(messageEntity);
     }
 
     /**
      * 发送延迟消息。
-     * 这一阶段只负责入延迟队列，不负责扫描到期消息。
+     * 延迟队列也按 Topic 隔离。
      */
     public MessageResponse sendDelayMessage(SendDelayMessageRequest request) {
+        String topic = normalizeTopic(request.getTopic());
         String messageId = UUID.randomUUID().toString();
         long now = Instant.now().toEpochMilli();
         long executeTime = now + request.getDelayMillis();
 
         MessageEntity messageEntity = MessageEntity.newDelayedMessage(
                 messageId,
+                topic,
                 request.getPayload(),
                 request.getMaxRetryCount(),
                 now,
                 executeTime
         );
 
+        registerTopic(topic);
         saveMessage(messageEntity);
         redisTemplate.opsForZSet().add(
-                RedisKeyConstants.DELAY_QUEUE_KEY,
+                QueueKeyBuilder.buildDelayQueueKey(topic),
                 messageId,
                 executeTime
         );
@@ -78,40 +88,41 @@ public class MessageService {
         return toMessageResponse(messageEntity);
     }
 
-    /**
-     * 根据 messageId 查询消息详情。
-     * 当前直接读取 Redis 中保存的消息 JSON。
-     */
     public MessageResponse getMessage(String messageId) {
         return toMessageResponse(getMessageEntity(messageId));
     }
 
     /**
-     * 查询死信列表。
-     * 这里先按进入死信队列的顺序返回全部消息，MVP 阶段不做分页。
+     * 聚合所有 Topic 下的死信消息。
+     * 先保持接口兼容，后续如果需要可以再加按 Topic 过滤。
      */
     public List<MessageResponse> getDeadMessages() {
-        List<String> deadMessageIds = redisTemplate.opsForList().range(RedisKeyConstants.DEAD_QUEUE_KEY, 0, -1);
         List<MessageResponse> deadMessages = new ArrayList<>();
 
-        if (deadMessageIds == null || deadMessageIds.isEmpty()) {
-            return deadMessages;
-        }
+        for (String topic : getTopics()) {
+            List<String> deadMessageIds = redisTemplate.opsForList().range(
+                    QueueKeyBuilder.buildDeadQueueKey(topic),
+                    0,
+                    -1
+            );
+            if (deadMessageIds == null || deadMessageIds.isEmpty()) {
+                continue;
+            }
 
-        for (String messageId : deadMessageIds) {
-            deadMessages.add(toMessageResponse(getMessageEntity(messageId)));
+            for (String messageId : deadMessageIds) {
+                deadMessages.add(toMessageResponse(getMessageEntity(messageId)));
+            }
         }
 
         return deadMessages;
     }
 
     /**
-     * 查询到期的延迟消息。
-     * 每次限制最多取一批，避免单次扫描过大。
+     * 查询指定 Topic 下到期的延迟消息。
      */
-    public Set<String> findDueDelayMessageIds(long now, long limit) {
+    public Set<String> findDueDelayMessageIds(String topic, long now, long limit) {
         return redisTemplate.opsForZSet().rangeByScore(
-                RedisKeyConstants.DELAY_QUEUE_KEY,
+                QueueKeyBuilder.buildDelayQueueKey(topic),
                 0,
                 now,
                 0,
@@ -120,11 +131,10 @@ public class MessageService {
     }
 
     /**
-     * 将延迟消息转成可消费消息。
-     * 只有成功从 ZSet 删除，才推进 ready 队列，避免重复推进。
+     * 将指定 Topic 下的延迟消息转成可消费消息。
      */
-    public void moveDelayMessageToReady(String messageId) {
-        Long removed = redisTemplate.opsForZSet().remove(RedisKeyConstants.DELAY_QUEUE_KEY, messageId);
+    public void moveDelayMessageToReady(String topic, String messageId) {
+        Long removed = redisTemplate.opsForZSet().remove(QueueKeyBuilder.buildDelayQueueKey(topic), messageId);
         if (removed == null || removed == 0L) {
             return;
         }
@@ -133,20 +143,16 @@ public class MessageService {
         messageEntity.setStatus(MessageStatus.READY);
         messageEntity.setUpdateTime(Instant.now().toEpochMilli());
         saveMessage(messageEntity);
-        pushReadyMessage(messageId);
+        pushReadyMessage(messageEntity.getTopic(), messageId);
     }
 
     /**
-     * 从待消费队列中取一条消息 ID。
-     * 当前采用非阻塞轮询，后续如果需要再改成阻塞式消费。
+     * 从指定 Topic 的待消费队列中取一条消息。
      */
-    public String pollReadyMessageId() {
-        return redisTemplate.opsForList().leftPop(RedisKeyConstants.READY_QUEUE_KEY);
+    public String pollReadyMessageId(String topic) {
+        return redisTemplate.opsForList().leftPop(QueueKeyBuilder.buildReadyQueueKey(topic));
     }
 
-    /**
-     * 将消息状态更新为消费中。
-     */
     public MessageEntity markMessageConsuming(String messageId) {
         MessageEntity messageEntity = getMessageEntity(messageId);
         messageEntity.setStatus(MessageStatus.CONSUMING);
@@ -155,9 +161,6 @@ public class MessageService {
         return messageEntity;
     }
 
-    /**
-     * 消费成功后更新状态。
-     */
     public void markMessageSuccess(String messageId) {
         MessageEntity messageEntity = getMessageEntity(messageId);
         messageEntity.setStatus(MessageStatus.SUCCESS);
@@ -167,8 +170,7 @@ public class MessageService {
     }
 
     /**
-     * 记录一次消费失败并决定后续去向。
-     * 未超过最大次数时重新入 ready 队列；超过最大次数时进入死信队列。
+     * 记录失败并根据 Topic 决定回投到哪个 ready 队列或死信队列。
      */
     public void markMessageRetry(String messageId, String errorMessage) {
         MessageEntity messageEntity = getMessageEntity(messageId);
@@ -181,32 +183,24 @@ public class MessageService {
         saveMessage(messageEntity);
 
         if (nextRetryCount <= messageEntity.getMaxRetryCount()) {
-            // 重新投回 ready 队列前，把状态改回 READY，便于查询时看到下一次可消费状态。
+            // 回投前把状态改回 READY，便于查询时看出它已重新进入待消费队列。
             messageEntity.setStatus(MessageStatus.READY);
             messageEntity.setUpdateTime(Instant.now().toEpochMilli());
             saveMessage(messageEntity);
-            pushReadyMessage(messageId);
+            pushReadyMessage(messageEntity.getTopic(), messageId);
             return;
         }
 
         moveMessageToDead(messageEntity);
     }
 
-    /**
-     * 第七阶段使用一个简单规则模拟消费失败：
-     * payload 包含 FAIL 时，认为本次消费失败。
-     */
     public boolean shouldSimulateFailure(MessageEntity messageEntity) {
         if (messageEntity.getPayload() == null) {
             return false;
         }
-
         return messageEntity.getPayload().toUpperCase(Locale.ROOT).contains("FAIL");
     }
 
-    /**
-     * 读取单条消息实体。
-     */
     public MessageEntity getMessageEntity(String messageId) {
         String messageKey = RedisKeyConstants.buildMessageKey(messageId);
         String messageJson = redisTemplate.opsForValue().get(messageKey);
@@ -222,9 +216,6 @@ public class MessageService {
         }
     }
 
-    /**
-     * 将消息整体序列化为 JSON，便于后续直接按 messageId 查询。
-     */
     public void saveMessage(MessageEntity messageEntity) {
         try {
             String messageKey = RedisKeyConstants.buildMessageKey(messageEntity.getId());
@@ -236,22 +227,51 @@ public class MessageService {
     }
 
     /**
-     * 超过最大重试次数后，将消息转入死信队列。
+     * 返回当前系统中出现过的 Topic。
+     * 为了兼容老数据，如果集合为空，会至少回退到 default Topic。
      */
+    public Set<String> getTopics() {
+        Set<String> topics = redisTemplate.opsForSet().members(RedisKeyConstants.TOPIC_SET_KEY);
+        if (topics == null || topics.isEmpty()) {
+            Set<String> defaultTopics = new LinkedHashSet<>();
+            defaultTopics.add(DEFAULT_TOPIC);
+            return defaultTopics;
+        }
+        return topics;
+    }
+
+    /**
+     * 记录当前 Topic，供调度器和消费者轮询。
+     */
+    public void registerTopic(String topic) {
+        redisTemplate.opsForSet().add(RedisKeyConstants.TOPIC_SET_KEY, topic);
+    }
+
     private void moveMessageToDead(MessageEntity messageEntity) {
         messageEntity.setStatus(MessageStatus.DEAD);
         messageEntity.setUpdateTime(Instant.now().toEpochMilli());
         saveMessage(messageEntity);
-        redisTemplate.opsForList().rightPush(RedisKeyConstants.DEAD_QUEUE_KEY, messageEntity.getId());
+        redisTemplate.opsForList().rightPush(
+                QueueKeyBuilder.buildDeadQueueKey(messageEntity.getTopic()),
+                messageEntity.getId()
+        );
     }
 
-    private void pushReadyMessage(String messageId) {
-        redisTemplate.opsForList().rightPush(RedisKeyConstants.READY_QUEUE_KEY, messageId);
+    private void pushReadyMessage(String topic, String messageId) {
+        redisTemplate.opsForList().rightPush(QueueKeyBuilder.buildReadyQueueKey(topic), messageId);
+    }
+
+    private String normalizeTopic(String topic) {
+        if (topic == null || topic.isBlank()) {
+            return DEFAULT_TOPIC;
+        }
+        return topic.trim();
     }
 
     private MessageResponse toMessageResponse(MessageEntity messageEntity) {
         return new MessageResponse(
                 messageEntity.getId(),
+                messageEntity.getTopic(),
                 messageEntity.getStatus(),
                 messageEntity.getPayload(),
                 messageEntity.getRetryCount(),

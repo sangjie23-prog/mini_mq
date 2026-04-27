@@ -5,9 +5,14 @@ import jakarta.validation.constraints.NotBlank;
 
 /**
  * 延迟消息发送请求。
- * MVP 阶段先用 delayMillis 表示延迟时长，避免处理复杂时间格式。
  */
 public class SendDelayMessageRequest {
+
+    /**
+     * 默认 Topic，兼容之前未显式传 Topic 的调用方式。
+     */
+    @NotBlank(message = "topic must not be blank")
+    private String topic = "default";
 
     @NotBlank(message = "payload must not be blank")
     private String payload;
@@ -22,6 +27,14 @@ public class SendDelayMessageRequest {
     private Long delayMillis;
 
     public SendDelayMessageRequest() {
+    }
+
+    public String getTopic() {
+        return topic;
+    }
+
+    public void setTopic(String topic) {
+        this.topic = topic;
     }
 
     public String getPayload() {

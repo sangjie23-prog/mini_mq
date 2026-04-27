@@ -1,18 +1,23 @@
 package com.example.minimq.model;
 
 /**
- * MVP 阶段的消息实体。
- * 先直接承载消息内容、状态和重试信息，避免过早拆分。
+ * 当前阶段的消息实体。
+ * 在原有模型上增加 topic 字段，用于隔离不同业务队列。
  */
 public class MessageEntity {
 
     /**
-     * 消息唯一标识，后续用于查询、入队和状态跟踪。
+     * 消息唯一标识。
      */
     private String id;
 
     /**
-     * 这里先用字符串承载业务消息体，MVP 更容易调试。
+     * 消息所属 Topic。
+     */
+    private String topic;
+
+    /**
+     * 业务消息体。
      */
     private String payload;
 
@@ -32,33 +37,34 @@ public class MessageEntity {
     private Integer maxRetryCount;
 
     /**
-     * 消息创建时间，单位毫秒时间戳。
+     * 创建时间，单位毫秒时间戳。
      */
     private Long createTime;
 
     /**
-     * 最后一次更新时间，单位毫秒时间戳。
+     * 最后更新时间，单位毫秒时间戳。
      */
     private Long updateTime;
 
     /**
      * 计划执行时间。
-     * 普通消息可为空，延迟消息则用于写入 Redis ZSet 的 score。
+     * 普通消息可为空，延迟消息写入 ZSet 时会用到这个值。
      */
     private Long executeTime;
 
     /**
-     * 最近一次消费失败原因，便于排查重试和死信问题。
+     * 最近一次消费失败原因。
      */
     private String lastError;
 
     public MessageEntity() {
     }
 
-    public MessageEntity(String id, String payload, MessageStatus status, Integer retryCount,
+    public MessageEntity(String id, String topic, String payload, MessageStatus status, Integer retryCount,
                          Integer maxRetryCount, Long createTime, Long updateTime,
                          Long executeTime, String lastError) {
         this.id = id;
+        this.topic = topic;
         this.payload = payload;
         this.status = status;
         this.retryCount = retryCount;
@@ -70,11 +76,13 @@ public class MessageEntity {
     }
 
     /**
-     * 创建普通消息的基础对象。
+     * 创建普通消息。
      */
-    public static MessageEntity newReadyMessage(String id, String payload, Integer maxRetryCount, Long now) {
+    public static MessageEntity newReadyMessage(String id, String topic, String payload,
+                                                Integer maxRetryCount, Long now) {
         return new MessageEntity(
                 id,
+                topic,
                 payload,
                 MessageStatus.READY,
                 0,
@@ -87,12 +95,13 @@ public class MessageEntity {
     }
 
     /**
-     * 创建延迟消息的基础对象。
+     * 创建延迟消息。
      */
-    public static MessageEntity newDelayedMessage(String id, String payload, Integer maxRetryCount,
-                                                  Long now, Long executeTime) {
+    public static MessageEntity newDelayedMessage(String id, String topic, String payload,
+                                                  Integer maxRetryCount, Long now, Long executeTime) {
         return new MessageEntity(
                 id,
+                topic,
                 payload,
                 MessageStatus.DELAYED,
                 0,
@@ -110,6 +119,14 @@ public class MessageEntity {
 
     public void setId(String id) {
         this.id = id;
+    }
+
+    public String getTopic() {
+        return topic;
+    }
+
+    public void setTopic(String topic) {
+        this.topic = topic;
     }
 
     public String getPayload() {

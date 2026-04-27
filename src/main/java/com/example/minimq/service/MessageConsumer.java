@@ -17,8 +17,8 @@ public class MessageConsumer {
     }
 
     /**
-     * 应用启动后开启一个后台轮询线程。
-     * 轮询线程只负责取消息，真正消费交给线程池执行。
+     * 应用启动后开启后台轮询线程。
+     * 当前按 Topic 逐个轮询 ready 队列，后续再演进到消费者组模型。
      */
     @PostConstruct
     public void start() {
@@ -29,14 +29,22 @@ public class MessageConsumer {
 
     private void pollLoop() {
         while (true) {
+            boolean hasMessage = false;
+
             try {
-                String messageId = messageService.pollReadyMessageId();
-                if (messageId == null) {
-                    Thread.sleep(500L);
-                    continue;
+                for (String topic : messageService.getTopics()) {
+                    String messageId = messageService.pollReadyMessageId(topic);
+                    if (messageId == null) {
+                        continue;
+                    }
+
+                    hasMessage = true;
+                    messageConsumerExecutor.execute(() -> consumeMessage(messageId));
                 }
 
-                messageConsumerExecutor.execute(() -> consumeMessage(messageId));
+                if (!hasMessage) {
+                    Thread.sleep(500L);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -52,9 +60,9 @@ public class MessageConsumer {
     }
 
     /**
-     * 第七阶段加入失败重试逻辑：
-     * 1. 先把消息标记为 CONSUMING
-     * 2. 命中失败规则时进入 RETRY，并重新投递
+     * 当前消费链路：
+     * 1. 标记为 CONSUMING
+     * 2. 命中 FAIL 规则时进入重试/死信逻辑
      * 3. 否则标记为 SUCCESS
      */
     private void consumeMessage(String messageId) {
@@ -66,7 +74,6 @@ public class MessageConsumer {
             return;
         }
 
-        // 当前未命中失败规则时，仍然按成功消费处理。
         messageService.markMessageSuccess(messageId);
     }
 }
